@@ -52,6 +52,9 @@ impl Default for Material {
     }
 }
 
+/// Půl kroku plotru. Takhle blízko za okrajem už bod leží na něm.
+const NA_OKRAJI: f64 = 0.5 / JEDNOTEK_NA_MM;
+
 fn chybi(o: Operace) -> String {
     format!("{o}: {}", t!("chybí síla a rychlost"))
 }
@@ -81,6 +84,11 @@ impl Davka {
 pub fn sestav(cary: &[(Operace, Tvar)], m: &Material) -> Result<Vec<Davka>, String> {
     if !(0.0..=1.0).contains(&m.posun) {
         return Err(t!("posun ostří musí být 0 až 1 mm").into());
+    }
+    for (o, t) in cary.iter().filter(|c| c.0 != Operace::Nic) {
+        if t.body.iter().any(|&p| draha::za_okrajem(p) > NA_OKRAJI) {
+            return Err(t!("{0} přesahuje přes okraj podložky. Posuň objekt celý na podložku nebo ho zmenši.", o));
+        }
     }
     let je = |o| cary.iter().any(|c| c.0 == o);
     // Tužka i rýha jsou v levém držáku, takže spolu v jedné dávce být nemůžou.
@@ -117,14 +125,14 @@ pub fn zkouska(rychlost: u32) -> Result<Davka, String> {
     for (skupina, sila) in ZKOUSKA_SILY.into_iter().enumerate() {
         d.prikazy.extend([format!("FS{sila}"), format!("VS{rychlost}")]);
         if skupina == 0 {
-            d.pridej(op, vec![bod(1.0, 1.0), bod(1.0, 1.75)])?;
+            d.pridej(op, vec![bod(1.0, 1.0), bod(1.0, 1.75)]);
         }
         for (i, posun) in ZKOUSKA_POSUNY.into_iter().enumerate() {
             let (x, y) = (15.0 + 15.0 * (i % 4) as f64, 15.0 + 15.0 * (2 * skupina + i / 4) as f64);
             // Začátek uprostřed levé strany a směr dolů, kam nůž už míří.
             let body = vec![bod(x, y + 5.0), bod(x, y + 10.0), bod(x + 10.0, y + 10.0), bod(x + 10.0, y), bod(x, y)];
             let tvar = Tvar { rovne: vec![true; body.len()], body, uzavreny: true };
-            d.pridej(op, draha::osa_noze(&tvar, posun, &mut smer))?;
+            d.pridej(op, draha::osa_noze(&tvar, posun, &mut smer));
         }
     }
     d.prikazy.extend(KONEC.map(String::from));
@@ -150,17 +158,17 @@ pub fn zkouska_ryhy(m: &Material, sily: [u32; 4]) -> Result<Davka, String> {
     for (x, y, sila, pruchodu) in karticky() {
         d.prikazy.extend([format!("FS{sila}"), "VS100".into()]);
         for _ in 0..pruchodu {
-            d.pridej(ryha, vec![bod(x + 1.0, y + h / 2.0), bod(x + w - 1.0, y + h / 2.0)])?;
+            d.pridej(ryha, vec![bod(x + 1.0, y + h / 2.0), bod(x + w - 1.0, y + h / 2.0)]);
         }
     }
     d.prikazy.extend(["SP1".into(), format!("FS{}", m.rez.sila), format!("VS{}", m.rez.rychlost)]);
-    d.pridej(rez, vec![bod(1.0, 1.0), bod(1.0, 1.75)])?;
+    d.pridej(rez, vec![bod(1.0, 1.0), bod(1.0, 1.75)]);
     let mut smer = FRAC_PI_2;
     for (x, y, ..) in karticky() {
         // Začátek na levé straně mimo rýhu a směr dolů, kam nůž už míří.
         let body = vec![bod(x, y + 4.0), bod(x, y + h), bod(x + w, y + h), bod(x + w, y), bod(x, y)];
         let tvar = Tvar { rovne: vec![true; body.len()], body, uzavreny: true };
-        d.pridej(rez, draha::osa_noze(&tvar, m.posun, &mut smer))?;
+        d.pridej(rez, draha::osa_noze(&tvar, m.posun, &mut smer));
     }
     d.prikazy.extend(KONEC.map(String::from));
     Ok(d)
@@ -181,25 +189,25 @@ pub fn zkouska_bt(m: &Material) -> Result<[Davka; 2], String> {
     let mut d = zacatek(vec![ryha, rez], "SP2");
     d.prikazy.extend([format!("FS{sila_ryhy}"), "VS100".into()]);
     for (x, y, _) in karticky() {
-        d.pridej(ryha, vec![bod(x + 1.0, y + a / 2.0), bod(x + a - 1.0, y + a / 2.0)])?;
+        d.pridej(ryha, vec![bod(x + 1.0, y + a / 2.0), bod(x + a - 1.0, y + a / 2.0)]);
     }
     d.prikazy.extend(["SP1".into(), format!("FS{}", m.rez.sila)]);
     let mut smer = FRAC_PI_2;
     for (i, (x, y, rychlost)) in karticky().enumerate() {
         d.prikazy.push(format!("VS{rychlost}"));
         if i == 0 {
-            d.pridej(rez, vec![bod(1.0, 1.0), bod(1.0, 1.75)])?;
+            d.pridej(rez, vec![bod(1.0, 1.0), bod(1.0, 1.75)]);
         }
         let body = vec![bod(x, y + 5.0), bod(x, y + a), bod(x + a, y + a), bod(x + a, y), bod(x, y)];
         let tvar = Tvar { rovne: vec![true; body.len()], body, uzavreny: true };
-        d.pridej(rez, draha::osa_noze(&tvar, m.posun, &mut smer))?;
+        d.pridej(rez, draha::osa_noze(&tvar, m.posun, &mut smer));
     }
 
     // Body po 1 mm, aby se úloha do paměti plotru nevešla celá.
     let mut z = zacatek(vec![ryha], "SP2");
     z.prikazy.extend(["FS150".into(), "VS50".into()]);
     let radek = |r: u32| (0..=80).map(move |i| bod(10.0 + if r.is_multiple_of(2) { i } else { 80 - i } as f64, 52.0 + r as f64));
-    z.pridej(ryha, (0..40).flat_map(radek).collect())?;
+    z.pridej(ryha, (0..40).flat_map(radek).collect());
     for d in [&mut d, &mut z] {
         d.prikazy.extend(KONEC.map(String::from));
     }
@@ -232,16 +240,19 @@ fn davka(operace: Vec<Operace>, cary: &[(Operace, Tvar)], m: &Material) -> Resul
         // Krátký zářez u počátku natočí nůž do směru +Y.
         let mut smer = FRAC_PI_2;
         if op == Operace::Rez {
-            d.pridej(op, vec![bod(1.0, 1.0), bod(1.0, 1.75)])?;
+            let z = draha::misto_zarezu(cary.iter().filter(|c| c.0 != Operace::Nic).map(|c| &c.1), 0.75);
+            d.pridej(op, vec![z, bod(z.x, z.y + 0.75)]);
         }
         for tvar in draha::serad(tvary.map(Tvar::zacatek_na_rovne).collect()) {
             let tvar = if op == Operace::Rez { tvar.po_smeru(smer) } else { tvar };
             for _ in 0..n.pruchodu {
-                let osa = match op {
-                    Operace::Rez => draha::osa_noze(&tvar, m.posun, &mut smer),
-                    _ => tvar.obrys(),
+                let tahy = match op {
+                    Operace::Rez => draha::tahy_noze(&tvar, m.posun, &mut smer),
+                    _ => vec![tvar.obrys()],
                 };
-                d.pridej(op, osa)?;
+                for osa in tahy {
+                    d.pridej(op, osa);
+                }
             }
         }
     }
@@ -251,12 +262,11 @@ fn davka(operace: Vec<Operace>, cary: &[(Operace, Tvar)], m: &Material) -> Resul
 }
 
 impl Davka {
-    fn pridej(&mut self, operace: Operace, osa: Vec<Bod>) -> Result<(), String> {
+    /// Osa se nejvýš o kousek přitáhne na okraj, plotr polohu mimo podložku nedostane.
+    fn pridej(&mut self, operace: Operace, mut osa: Vec<Bod>) {
         let mut minuly = None;
-        for p in &osa {
-            if ![p.x, p.y].iter().all(|v| (0.0..=PODLOZKA_MM).contains(v)) {
-                return Err(t!("{0} vychází mimo podložku: bod {1}; {2} mm, podložka má {3} × {3} mm", operace, format_args!("{:.1}", p.x), format_args!("{:.1}", p.y), PODLOZKA_MM));
-            }
+        for p in &mut osa {
+            *p = bod(p.x.clamp(0.0, PODLOZKA_MM), p.y.clamp(0.0, PODLOZKA_MM));
             let b = ((p.x * JEDNOTEK_NA_MM).round() as i64, (p.y * JEDNOTEK_NA_MM).round() as i64);
             if minuly != Some(b) {
                 let prikaz = if minuly.is_none() { "PU" } else { "PD" };
@@ -265,6 +275,5 @@ impl Davka {
             minuly = Some(b);
         }
         self.tahy.push(Tah { operace, osa });
-        Ok(())
     }
 }

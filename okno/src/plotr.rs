@@ -1,13 +1,16 @@
 //! Okno Plotr: hledání na USB a přes Bluetooth, připojení a odpojení.
 //! Spojení zůstává otevřené a na odesílání úlohy se jen půjčí.
 
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Button, Color32, Ui};
 use jadro::bluetooth::{self, Zarizeni};
 use jadro::pripojeni::{Pripojeni, Pujceny, Stroj};
-use jadro::usb::{self, Nalezeny};
+use jadro::usb::{self, Nalezeny, Potiz};
 
 use crate::Okno;
 use crate::nastaveni::Nastaveni;
@@ -16,26 +19,90 @@ type Spojeni = Box<dyn Stroj>;
 
 /// Jak často se ptát, co je na USB a jestli spojení drží.
 const KONTROLA: Duration = Duration::from_secs(1);
+/// Spojení, které spadne dřív, se samo neobnovuje, aby se nezacyklilo.
+const OBNOVA: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
 enum Stav {
     #[default]
     Odpojeno,
-    Pripojuji(Receiver<Result<Spojeni, String>>),
-    Pripojeno(Spojeni),
+    Pripojuji(Pripojovani),
+    Pripojeno(Hlidac),
     /// Spojení má odesílání a po úloze ho vrátí.
     Pujceno(Receiver<Spojeni>),
+}
+
+/// Otevřené spojení v klidu. Drží ho vlákno, aby se udržovalo, i když je okno
+/// schované a nekreslí se.
+struct Hlidac {
+    /// `None` = spojení spadlo.
+    vlakno: Option<JoinHandle<Option<Spojeni>>>,
+    konec: Option<Sender<()>>,
+}
+
+impl Hlidac {
+    fn novy(mut s: Spojeni, ctx: egui::Context) -> Hlidac {
+        let (konec, prijem) = channel::<()>();
+        let vlakno = std::thread::spawn(move || {
+            while prijem.recv_timeout(KONTROLA) == Err(RecvTimeoutError::Timeout) {
+                if !s.zije() {
+                    drop(s);
+                    ctx.request_repaint();
+                    return None;
+                }
+            }
+            Some(s)
+        });
+        Hlidac { vlakno: Some(vlakno), konec: Some(konec) }
+    }
+
+    fn spadlo(&self) -> bool {
+        self.vlakno.as_ref().is_none_or(|v| v.is_finished())
+    }
+
+    fn vezmi(&mut self) -> Option<Spojeni> {
+        self.konec = None;
+        self.vlakno.take()?.join().ok()?
+    }
+}
+
+/// Při zavření programu se tu počká na rozloučení s plotrem.
+impl Drop for Hlidac {
+    fn drop(&mut self) {
+        self.vezmi();
+    }
+}
+
+struct Pripojovani {
+    vysledek: Receiver<Result<Spojeni, String>>,
+    zruseno: Arc<AtomicBool>,
+    od: Instant,
+}
+
+/// Zrušené připojování skončí hned, aby nepřekáželo dalšímu.
+impl Drop for Pripojovani {
+    fn drop(&mut self) {
+        self.zruseno.store(true, Ordering::Relaxed);
+    }
 }
 
 #[derive(Default)]
 pub struct Plotr {
     pub otevreno: bool,
+    /// Půjčený plotr už odpověděl a čeká na potvrzení.
+    pub pripraveny: bool,
     stav: Stav,
     /// K čemu patří `stav`, když není `Odpojeno`.
     cil: Option<Pripojeni>,
     chyba: Option<String>,
     usb: Vec<Nalezeny>,
     kontrola: Option<Instant>,
+    /// Od kdy je plotr připojený.
+    od: Option<Instant>,
+    /// Chyba, kterou plotr nechal ve stavovém řádku. Zmizí, jakmile je zase připojený.
+    hlaska: Option<String>,
+    /// Čeká se na heslo a na povolení plotru na USB.
+    povoluji: Option<Receiver<Result<(), String>>>,
     hledani: Hledani,
 }
 
@@ -91,7 +158,7 @@ fn tentyz(a: &Pripojeni, b: &Pripojeni) -> bool {
 }
 
 /// Zavření přes Bluetooth čeká na rozloučení, okno na něj čekat nemá.
-fn zavri(s: Spojeni) {
+fn zavri(s: Hlidac) {
     std::thread::spawn(move || drop(s));
 }
 
@@ -108,6 +175,10 @@ impl Plotr {
         matches!(self.stav, Stav::Pripojeno(_))
     }
 
+    pub fn pres_bluetooth(&self) -> bool {
+        matches!(self.cil, Some(Pripojeni::Bluetooth(_)))
+    }
+
     /// Může se začít odesílat.
     pub fn volny(&self) -> bool {
         matches!(self.stav, Stav::Pripojeno(_) | Stav::Odpojeno) && !self.hledani.prohledava()
@@ -115,15 +186,26 @@ impl Plotr {
 
     fn pripoj(&mut self, p: Pripojeni, ctx: &egui::Context) {
         self.odpoj();
-        let (posli, prijem) = channel();
-        let (ctx, kam) = (ctx.clone(), p.clone());
+        let (posli, vysledek) = channel();
+        let zruseno = Arc::new(AtomicBool::new(false));
+        let (ctx, kam, konec) = (ctx.clone(), p.clone(), zruseno.clone());
         std::thread::spawn(move || {
-            let v = kam.otevri().and_then(|mut s| s.navaz().map(|_| s));
+            let v = kam.otevri(&mut || !konec.load(Ordering::Relaxed)).and_then(|mut s| s.navaz().map(|_| s));
             // Zrušené připojení nikdo nečeká, spojení se tu hned zavře.
             let _ = posli.send(v);
             ctx.request_repaint();
         });
-        (self.stav, self.cil) = (Stav::Pripojuji(prijem), Some(p));
+        (self.stav, self.cil) = (Stav::Pripojuji(Pripojovani { vysledek, zruseno, od: Instant::now() }), Some(p));
+    }
+
+    fn povol(&mut self, ctx: &egui::Context) {
+        let (posli, prijem) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = posli.send(usb::povol());
+            ctx.request_repaint();
+        });
+        (self.povoluji, self.chyba) = (Some(prijem), None);
     }
 
     fn odpoj(&mut self) {
@@ -134,11 +216,11 @@ impl Plotr {
     }
 
     /// Spojení pro jednu úlohu: to otevřené, nebo nové na naposledy použitý plotr.
-    pub fn pujc(&mut self, n: &Nastaveni) -> impl FnOnce() -> Result<Spojeni, String> + Send + 'static {
+    pub fn pujc(&mut self, n: &Nastaveni) -> impl FnOnce(&mut dyn FnMut() -> bool) -> Result<Spojeni, String> + Send + 'static {
         let (zpet, prijem) = channel();
         self.chyba = None;
         let hotove = match std::mem::replace(&mut self.stav, Stav::Pujceno(prijem)) {
-            Stav::Pripojeno(s) => Some(s),
+            Stav::Pripojeno(mut s) => s.vezmi(),
             _ => None,
         };
         let cil = match (&hotove, &self.cil) {
@@ -146,8 +228,8 @@ impl Plotr {
             _ => n.pripojeni(),
         };
         self.cil = Some(cil.clone());
-        move || {
-            let s = hotove.map_or_else(|| cil.otevri(), Ok)?;
+        move |dal: &mut dyn FnMut() -> bool| {
+            let s = hotove.map_or_else(|| cil.otevri(dal), Ok)?;
             Ok(Box::new(Pujceny::novy(s, zpet)) as Spojeni)
         }
     }
@@ -160,9 +242,9 @@ impl Plotr {
         let p = nazev(self.cil.as_ref().filter(|_| !matches!(self.stav, Stav::Odpojeno)).unwrap_or(&posledni));
         let (barva, text) = match &self.stav {
             Stav::Odpojeno => (Color32::GRAY, t!("Plotr není připojený").into()),
-            Stav::Pripojuji(_) => (ORANZOVA, t!("Připojuji {0}…", p)),
+            Stav::Pripojuji(s) => (ORANZOVA, t!("Připojuji {0}… {1} s", p, s.od.elapsed().as_secs())),
             Stav::Pripojeno(_) => (ZELENA, p.clone()),
-            Stav::Pujceno(_) => (ORANZOVA, p.clone()),
+            Stav::Pujceno(_) => (if self.pripraveny { ZELENA } else { ORANZOVA }, p.clone()),
         };
         let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::hover());
         ui.painter().circle_filled(r.center(), 5.0, barva);
@@ -176,6 +258,11 @@ impl Okno {
     pub fn hlidej_plotr(&mut self) {
         let p = &mut self.plotr;
         p.hledani.aktualizuj();
+        if let Some(v) = p.povoluji.as_ref().and_then(|r| r.try_recv().ok()) {
+            p.povoluji = None;
+            p.chyba = v.err();
+            p.kontrola = None;
+        }
         let kdy = p.kontrola.is_none_or(|k| k.elapsed() >= KONTROLA);
         if kdy {
             p.kontrola = Some(Instant::now());
@@ -183,51 +270,76 @@ impl Okno {
                 p.usb = usb::najdi();
             }
         }
-        let mut chyba = None;
-        let odpadl = kdy && if let Stav::Pripojeno(s) = &mut p.stav { !s.zije() } else { false };
+        let (mut chyba, mut znovu) = (None, false);
         p.stav = match std::mem::take(&mut p.stav) {
-            Stav::Pripojuji(r) => match r.try_recv() {
+            Stav::Pripojuji(r) => match r.vysledek.try_recv() {
                 Ok(Ok(s)) => {
                     if let Some(c) = &p.cil {
                         chyba = self.nastaveni.zapamatuj(c).err();
                     }
-                    Stav::Pripojeno(s)
+                    p.od = Some(Instant::now());
+                    Stav::Pripojeno(Hlidac::novy(s, self.ctx.clone()))
                 }
                 Ok(Err(e)) => {
-                    p.chyba = Some(e.clone());
-                    chyba = Some(e);
+                    // Povolit přístup jde jen v okně, tak ho rovnou ukaž.
+                    p.usb = usb::najdi();
+                    if p.usb.iter().any(|n| n.potiz == Some(Potiz::Prava)) && !matches!(p.cil, Some(Pripojeni::Bluetooth(_))) {
+                        p.otevreno = true;
+                    } else {
+                        p.chyba = Some(e.clone());
+                        chyba = Some(e);
+                    }
                     Stav::Odpojeno
                 }
                 Err(TryRecvError::Empty) => Stav::Pripojuji(r),
                 Err(TryRecvError::Disconnected) => Stav::Odpojeno,
             },
             Stav::Pujceno(r) => match r.try_recv() {
-                Ok(s) => Stav::Pripojeno(s),
+                Ok(s) => Stav::Pripojeno(Hlidac::novy(s, self.ctx.clone())),
                 Err(TryRecvError::Empty) => Stav::Pujceno(r),
                 Err(TryRecvError::Disconnected) => Stav::Odpojeno,
             },
-            Stav::Pripojeno(s) if odpadl => {
-                zavri(s);
-                let e = t!("Plotr se odpojil.").to_string();
-                p.chyba = Some(e.clone());
-                chyba = Some(e);
+            Stav::Pripojeno(s) if s.spadlo() => {
+                // Výpadek uprostřed práce zkusí jednou spravit sám.
+                znovu = matches!(p.cil, Some(Pripojeni::Bluetooth(_))) && p.od.is_some_and(|o| o.elapsed() > OBNOVA);
+                if !znovu {
+                    let e = t!("Plotr se odpojil.").to_string();
+                    p.chyba = Some(e.clone());
+                    chyba = Some(e);
+                }
                 Stav::Odpojeno
             }
             s => s,
         };
+        if znovu && let Some(c) = p.cil.clone() {
+            p.pripoj(c, &self.ctx);
+        }
         match p.stav {
-            Stav::Pujceno(_) => self.ctx.request_repaint_after(Duration::from_millis(200)),
+            Stav::Pujceno(_) | Stav::Pripojuji(_) => self.ctx.request_repaint_after(Duration::from_millis(200)),
             Stav::Pripojeno(_) => self.ctx.request_repaint_after(KONTROLA),
             _ if p.otevreno => self.ctx.request_repaint_after(KONTROLA),
             _ => {}
         }
+        if p.pripojeny()
+            && let Some(h) = p.hlaska.take()
+            && self.zprava.as_ref().is_some_and(|z| z.0 == h)
+        {
+            self.zprava = None;
+        }
         if let Some(e) = chyba {
+            self.plotr.hlaska = Some(e.clone());
             self.chyba(e);
         }
     }
 
     /// Stav plotru nad tlačítky pro výstup.
     pub fn stav_plotru(&mut self, ui: &mut Ui) {
+        if self.kdeconnect_rusi() {
+            let text = egui::RichText::new(t!("KDE Connect ruší Bluetooth")).color(ui.visuals().warn_fg_color);
+            if ui.link(text).on_hover_text(t!("Ukázat, co s tím")).clicked() {
+                self.plotr.otevri_okno(&self.ctx);
+            }
+        }
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 match self.plotr.stav {
@@ -262,10 +374,10 @@ impl Okno {
         if !self.plotr.otevreno {
             return;
         }
-        let p = &mut self.plotr;
         let mut akce = None;
-        let mut zavrit = false;
+        let (mut zavrit, mut povolit) = (false, false);
         let m = egui::Modal::new(egui::Id::unique("plotr")).show(&ctx, |ui| {
+            let p = &mut self.plotr;
             ui.set_width(430.0);
             ui.heading(t!("Plotr"));
             ui.add_space(4.0);
@@ -288,12 +400,14 @@ impl Okno {
                 radek(ui, p, "Smart3", n.port.trim_start_matches("/dev/usb/"), Pripojeni::Usb(n.port.clone()), jde, &mut akce);
                 if let Some(potiz) = &n.potiz {
                     ui.colored_label(ui.visuals().warn_fg_color, potiz.popis());
-                    if let Some(prikaz) = potiz.prikaz() {
+                    if *potiz == Potiz::Prava {
                         ui.horizontal(|ui| {
-                            ui.code(&prikaz);
-                            if ui.button(t!("Kopírovat")).clicked() {
-                                ui.ctx().copy_text(prikaz);
+                            let ceka = p.povoluji.is_some();
+                            povolit |= ui.add_enabled(!ceka, Button::new(t!("Povolit přístup"))).clicked();
+                            if ceka {
+                                ui.spinner();
                             }
+                            ui.weak(t!("Systém se zeptá na heslo. Stačí to udělat jednou."));
                         });
                     }
                 }
@@ -328,9 +442,13 @@ impl Okno {
                     ui.label(t!("Hledám, trvá to asi 10 s…"));
                 }
             });
+            self.radek_kdeconnect(ui, true);
             ui.add_space(10.0);
             zavrit = ui.button(t!("Zavřít")).clicked();
         });
+        if povolit {
+            self.plotr.povol(&ctx);
+        }
         match akce {
             Some(Akce::Pripojit(c)) => self.plotr.pripoj(c, &ctx),
             Some(Akce::Odpojit) => self.plotr.odpoj(),

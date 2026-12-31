@@ -165,6 +165,11 @@ impl Drop for Spojeni {
     }
 }
 
+/// Ve Windows se žádná práva nastavovat nemusí.
+pub fn povol() -> Result<(), String> {
+    Ok(())
+}
+
 /// Plotry mezi připojenými USB tiskárnami.
 pub fn najdi() -> Vec<Nalezeny> {
     let mut n = 0;

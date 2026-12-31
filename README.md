@@ -40,7 +40,7 @@ Ready-made files are in [Releases](https://github.com/DaTTcz/Penknife/releases/l
 | `.AppImage`, `.tar.gz` | any Linux, no installation | downloads and replaces itself |
 | `.deb`, `.rpm` | Debian, Ubuntu, Mint, Fedora, openSUSE | new package from the release page |
 
-The portable version just needs to be started. On Linux, make it executable first (`chmod +x`).
+The portable version just needs to be started. For the AppImage, allow running it first in the file's properties.
 
 ## Running from source
 
@@ -52,7 +52,7 @@ cargo run --release
 
 ## USB permissions on Linux
 
-To reach the plotter over USB without `sudo`, run `sudo usermod -aG lp $USER` and log in again. The Plotter window also offers the command for copying. The deb and rpm packages set this up during installation. Bluetooth needs no permissions.
+If the system does not let you use the plotter over USB, the Plotter window shows an Allow access button. The system asks for a password and that is all, once and for good. The deb and rpm packages set this up during installation. Bluetooth needs no permissions.
 
 ## Using the program
 
@@ -178,7 +178,7 @@ Hotové soubory jsou v [Releases](https://github.com/DaTTcz/Penknife/releases/la
 | `.AppImage`, `.tar.gz` | jakýkoli Linux, bez instalace | sama se stáhne a vymění |
 | `.deb`, `.rpm` | Debian, Ubuntu, Mint, Fedora, openSUSE | nový balíček ze stránky vydání |
 
-Přenosnou verzi stačí spustit, v Linuxu jí předtím povol spouštění (`chmod +x`).
+Přenosnou verzi stačí spustit. U AppImage nejdřív ve vlastnostech souboru povol spouštění.
 
 ## Spuštění ze zdrojových kódů
 
@@ -190,7 +190,7 @@ cargo run --release
 
 ## Práva k USB v Linuxu
 
-Přes USB bez `sudo` k plotru pustí `sudo usermod -aG lp $USER` a nové přihlášení, příkaz ke zkopírování nabídne i okno Plotr. Balíčky deb a rpm to při instalaci zařídí samy. Přes Bluetooth žádná práva nastavovat nemusíš.
+Když tě systém k plotru na USB nepustí, ukáže okno Plotr tlačítko Povolit přístup. Systém se zeptá na heslo a je hotovo, stačí to jednou. Balíčky deb a rpm to zařídí samy při instalaci. Přes Bluetooth žádná práva nastavovat nemusíš.
 
 ## Ovládání
 

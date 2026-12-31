@@ -136,7 +136,7 @@ fn odesilani_na_pozadi_ceka_na_potvrzeni_i_vymenu() {
         }
         String::from_utf8(vse).unwrap()
     });
-    let mut o = Odesilani::spust(move || Ok(Box::new(p) as _), vec![davka(Operace::Tuzka), davka(Operace::Ryha)], || {});
+    let mut o = Odesilani::spust(move |_| Ok(Box::new(p) as _), vec![davka(Operace::Tuzka), davka(Operace::Ryha)], 1, || {});
     let cekej = |o: &mut Odesilani, co: &dyn Fn(&Stav) -> bool| {
         for _ in 0..500 {
             o.aktualizuj();
@@ -153,12 +153,48 @@ fn odesilani_na_pozadi_ceka_na_potvrzeni_i_vymenu() {
     assert_eq!((o.cast, o.casti), (2, 2));
     o.pokracuj();
     cekej(&mut o, &|s| matches!(s, Stav::Potvrzeni { .. }));
+    assert!(!o.zacalo);
     // Zrušení před potvrzením druhé části: do plotru se z ní nedostane nic.
     o.zastav();
     cekej(&mut o, &|s| matches!(s, Stav::Chyba(_)));
     let vse = s.join().unwrap();
     assert_eq!(vse.matches("PD0,0;").count(), 1, "{vse}");
     assert_eq!(vse.matches("setmat").count(), 2);
+}
+
+#[test]
+fn druha_cast_jde_zkusit_znovu_bez_prvni() {
+    use jadro::odesilani::{Odesilani, Stav};
+    use jadro::operace::Operace;
+    use jadro::uloha::Davka;
+
+    let davka = |op| Davka { operace: vec![op], tahy: vec![], prikazy: prikazy(20) };
+    let davky = vec![davka(Operace::Tuzka), davka(Operace::Ryha)];
+    let (p, stroj) = dvojice();
+    let mut o = Odesilani::spust(move |_| Ok(Box::new(p) as _), davky.clone(), 2, || {});
+    // Plotr se vypnul dřív, než odpověděl.
+    drop(stroj);
+    while !o.skoncilo() {
+        thread::sleep(Duration::from_millis(10));
+        o.aktualizuj();
+    }
+    assert!(matches!(o.stav, Stav::Chyba(_)) && !o.zacalo, "{:?}", o.stav);
+    assert_eq!((o.cast, o.casti), (2, 2));
+
+    // Zrušení přeruší i připojování.
+    let otevri = |dal: &mut dyn FnMut() -> bool| {
+        while dal() {
+            thread::sleep(Duration::from_millis(5));
+        }
+        Err("konec".into())
+    };
+    let mut o = Odesilani::spust(otevri, davky, 1, || {});
+    o.zastav();
+    while !o.skoncilo() {
+        thread::sleep(Duration::from_millis(10));
+        o.aktualizuj();
+    }
+    assert_eq!(o.stav, Stav::Chyba("konec".into()));
 }
 
 #[test]

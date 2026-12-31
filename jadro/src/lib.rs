@@ -14,6 +14,8 @@ mod bt;
 mod cary;
 pub mod draha;
 pub mod geometrie;
+#[cfg(unix)]
+pub mod kdeconnect;
 pub mod materialy;
 pub mod moje_tvary;
 pub mod nahled;
@@ -34,6 +36,7 @@ pub mod tvary;
 pub mod uloha;
 pub mod usb;
 mod useky;
+pub mod zaznam;
 
 /// Strana podložky v mm (12 palců).
 pub const PODLOZKA_MM: f64 = 304.8;

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::operace::Operace;
 use crate::pripojeni::Stroj;
@@ -27,16 +28,21 @@ pub struct Odesilani {
     /// Kolikátá dávka z kolika, od 1.
     pub cast: usize,
     pub casti: usize,
+    /// Plotr už z téhle části něco dostal, takže by ji další pokus řezal podruhé.
+    pub zacalo: bool,
     prijem: Receiver<(usize, Stav)>,
     pokyn: Sender<()>,
     stop: Arc<AtomicBool>,
 }
 
 impl Odesilani {
+    /// Začne částí `od` (od 1), předchozí už plotr udělal. `otevri` dostane
+    /// funkci, která vrací `false`, když už o spojení nikdo nestojí.
     /// `probud` se zavolá po každé změně stavu.
     pub fn spust(
-        otevri: impl FnOnce() -> Result<Box<dyn Stroj>, String> + Send + 'static,
+        otevri: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<Box<dyn Stroj>, String> + Send + 'static,
         davky: Vec<Davka>,
+        od: usize,
         probud: impl Fn() + Send + 'static,
     ) -> Odesilani {
         let (hlas, prijem) = channel();
@@ -44,14 +50,14 @@ impl Odesilani {
         let stop = Arc::new(AtomicBool::new(false));
         let (casti, s) = (davky.len(), stop.clone());
         thread::spawn(move || {
-            let posledni = std::cell::Cell::new(1);
+            let posledni = std::cell::Cell::new(od);
             let ohlas = |cast, stav| {
                 posledni.set(cast);
                 let _ = hlas.send((cast, stav));
                 probud();
             };
             let mut plotr = None;
-            let stav = match beh(otevri, &mut plotr, davky, &ohlas, &pokyny, &s) {
+            let stav = match beh(otevri, &mut plotr, &davky, od, &ohlas, &pokyny, &s) {
                 Ok(()) => Stav::Hotovo,
                 Err(e) => Stav::Chyba(e),
             };
@@ -61,11 +67,15 @@ impl Odesilani {
                 while pokyny.recv().is_ok() {}
             }
         });
-        Odesilani { stav: Stav::Pripravuji, cast: 1, casti, prijem, pokyn, stop }
+        Odesilani { stav: Stav::Pripravuji, cast: od, casti, zacalo: false, prijem, pokyn, stop }
     }
 
     pub fn aktualizuj(&mut self) {
         while let Ok((c, s)) = self.prijem.try_recv() {
+            self.zacalo = match s {
+                Stav::Posilam { .. } => true,
+                _ => self.zacalo && c == self.cast,
+            };
             (self.cast, self.stav) = (c, s);
         }
     }
@@ -92,41 +102,48 @@ impl Drop for Odesilani {
 }
 
 fn beh(
-    otevri: impl FnOnce() -> Result<Box<dyn Stroj>, String>,
+    otevri: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<Box<dyn Stroj>, String>,
     plotr: &mut Option<Box<dyn Stroj>>,
-    davky: Vec<Davka>,
+    davky: &[Davka],
+    od: usize,
     ohlas: &dyn Fn(usize, Stav),
     pokyny: &Receiver<()>,
     stop: &AtomicBool,
 ) -> Result<(), String> {
-    let zruseno = || Err(t!("Zrušeno, tahle část se neposlala.").to_string());
-    let cekej = || loop {
-        if stop.load(Ordering::Relaxed) {
-            return false;
-        }
-        match pokyny.recv_timeout(std::time::Duration::from_millis(100)) {
-            Ok(()) => return !stop.load(Ordering::Relaxed),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(_) => return false,
+    let zruseno = || t!("Zrušeno, tahle část se neposlala.").to_string();
+    // Než se člověk rozhodne, spojení se udržuje a pozná se, že spadlo.
+    let cekej = |plotr: &mut Box<dyn Stroj>| {
+        let mut kontrola = Instant::now();
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(zruseno());
+            }
+            match pokyny.recv_timeout(Duration::from_millis(100)) {
+                Ok(()) if !stop.load(Ordering::Relaxed) => return Ok(()),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                _ => return Err(zruseno()),
+            }
+            if kontrola.elapsed() > Duration::from_secs(1) {
+                kontrola = Instant::now();
+                if !plotr.zije() {
+                    return Err(t!("Plotr se odpojil.").into());
+                }
+            }
         }
     };
-    ohlas(1, Stav::Pripravuji);
-    let plotr = plotr.insert(otevri()?);
-    for (i, d) in davky.iter().enumerate() {
+    ohlas(od, Stav::Pripravuji);
+    let plotr = plotr.insert(otevri(&mut || !stop.load(Ordering::Relaxed))?);
+    for (i, d) in davky.iter().enumerate().skip(od - 1) {
         let cast = i + 1;
-        if i > 0 {
+        if cast > od {
             let nastroj = d.operace.first().copied().unwrap_or(Operace::Ryha);
             ohlas(cast, Stav::Vymena { nastroj });
-            if !cekej() {
-                return zruseno();
-            }
+            cekej(plotr)?;
             ohlas(cast, Stav::Pripravuji);
         }
         plotr.priprav()?;
         ohlas(cast, Stav::Potvrzeni { operace: d.operace.clone() });
-        if !cekej() {
-            return zruseno();
-        }
+        cekej(plotr)?;
         let mut minule = usize::MAX;
         plotr.posli(&d.prikazy, &mut |odeslano, celkem| {
             if minule != odeslano {

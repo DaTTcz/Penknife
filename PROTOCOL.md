@@ -92,6 +92,10 @@ Zkouška `--zkouska-bt` z Linuxu 30. 12. 2026: řez i rýha prošly, rýha sedí
 
 Plotr každou zprávu potvrdí stejným `cseq`. Odpověď typu `crc` znamená špatný součet a zpráva se pošle znovu. Smart3 nemá tlačítko Start, řezat začne hned po prvních datech.
 
+### Nečinné spojení [test]
+
+31. 12. 2026: spojení v nečinnosti spadlo a plotr pak nové spojení přijal, ale na `handshake` mlčel. Pomohlo ho vypnout a zapnout. Program proto v klidu posílá každých 5 s dotaz `queryMaterial` a při opakovaném pokusu nejdřív `bye`. Jestli to na plotru stačí, se ještě ověřuje.
+
 ## Zbývá zjistit
 
 - Jestli plotr po odpojení Bluetooth dojede, co má v paměti.

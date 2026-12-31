@@ -140,6 +140,58 @@ fn zastaveni_dokonci_kus_a_zvedne_nuz() {
     assert_eq!(data(&vse, "pltCommand").last().unwrap(), "TB66;");
 }
 
+/// Jediný test, který sahá na `PENKNIFE_BT`.
+#[test]
+fn pripojeni_zkusi_podruhe_a_nikdy_nevisi() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    // SAFETY: jiný test prostředí nečte ani nemění.
+    unsafe { std::env::set_var("PENKNIFE_BT", l.local_addr().unwrap().to_string()) };
+    let nikdo = "00:00:00:00:00:00".parse().unwrap();
+    // Napoprvé mlčí, napodruhé odpoví, potom už jen mlčí.
+    let t = thread::spawn(move || {
+        let _prvni = l.accept().unwrap();
+        let (mut s, _) = l.accept().unwrap();
+        let mut c = BufReader::new(s.try_clone().unwrap()).lines();
+        let mut vse = Vec::new();
+        while let Some(Ok(r)) = c.next() {
+            let v: Value = serde_json::Deserializer::from_str(&r).into_iter().next().unwrap().unwrap();
+            write!(s, "{}\r\n", ano(&v).unwrap()).unwrap();
+            vse.push(v["type"].clone());
+        }
+        let ticho = [l.accept().unwrap(), l.accept().unwrap(), l.accept().unwrap()];
+        thread::sleep(Duration::from_secs(1));
+        (vse, ticho.len())
+    });
+    let p = Plotr::otevri(nikdo, &mut || true).unwrap();
+    // Dokud je spojení otevřené, druhé nezačne. Po zavření ano.
+    assert!(Plotr::otevri(nikdo, &mut || false).is_err_and(|e| e.contains("zavírá")));
+    drop(p);
+    let od = Instant::now();
+    assert!(Plotr::otevri(nikdo, &mut || true).is_err_and(|e| e.contains("neodpovídá")));
+    assert!(od.elapsed() < Duration::from_secs(15));
+    // Zrušení neprodlužuje nic.
+    let od = Instant::now();
+    assert!(Plotr::otevri(nikdo, &mut || od.elapsed() < Duration::from_millis(300)).is_err());
+    assert!(od.elapsed() < Duration::from_secs(1), "{:?}", od.elapsed());
+    let (vse, ticho) = t.join().unwrap();
+    assert_eq!((vse, ticho), (vec!["bye".into(), "handshake".into(), "bye".into()], 3));
+}
+
+#[test]
+fn necinne_spojeni_se_udrzuje() {
+    // Na první dotaz odpoví, na druhý už ne, a další tedy nesmí přijít.
+    let (mut p, t) = stroj(|i, v| if i < 2 { ano(v) } else { None });
+    p.dotaz_po = Duration::from_millis(50);
+    p.navaz().unwrap();
+    for _ in 0..40 {
+        assert!(p.zije());
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop(p);
+    let typy: Vec<_> = t.join().unwrap().iter().map(|v| v["type"].as_str().unwrap().to_string()).collect();
+    assert_eq!(typy, ["handshake", "query", "query", "bye"]);
+}
+
 #[test]
 fn zkouska_bt_se_vejde_na_papirek() {
     let [a, b] = uloha::zkouska_bt(&Material::default()).unwrap();

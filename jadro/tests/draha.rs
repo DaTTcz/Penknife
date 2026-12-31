@@ -186,7 +186,101 @@ fn mimo_podlozku_se_odmitne() {
     for b in &mut c[0].1.body {
         b.x += 280.0;
     }
-    assert!(sestav(&c, &material()).unwrap_err().contains("mimo podložku"));
+    assert!(sestav(&c, &material()).unwrap_err().contains("přes okraj podložky"));
+    // Přesah o desetinu milimetru už tvar mění, zaokrouhlení ne.
+    let o = |x: f64| vec![(Operace::Rez, obdelnik(x, 0.0, 30.0, 20.0))];
+    assert!(sestav(&o(-0.1), &material()).is_err());
+    assert!(sestav(&o(-1e-9), &material()).is_ok());
+}
+
+fn mnohouhelnik(body: &[(f64, f64)]) -> Tvar {
+    let body: Vec<Bod> = body.iter().map(|b| bod(b.0, b.1)).collect();
+    Tvar { rovne: vec![true; body.len()], body, uzavreny: true }
+}
+
+fn obdelnik(x: f64, y: f64, w: f64, h: f64) -> Tvar {
+    mnohouhelnik(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)])
+}
+
+fn kruh(x: f64, y: f64, r: f64) -> Tvar {
+    let n = 60;
+    let mut t = mnohouhelnik(&(0..n).map(|i| {
+        let u = std::f64::consts::TAU * i as f64 / n as f64;
+        (x + r * u.cos(), y + r * u.sin())
+    }).collect::<Vec<_>>());
+    t.rovne = vec![false; n];
+    t
+}
+
+fn usecka(a: (f64, f64), b: (f64, f64)) -> Tvar {
+    Tvar { body: vec![bod(a.0, a.1), bod(b.0, b.1)], rovne: vec![true], uzavreny: false }
+}
+
+#[test]
+fn na_okraji_podlozky_je_rez_cely_a_osa_uvnitr() {
+    const P: f64 = jadro::PODLOZKA_MM;
+    let mut zkousky: Vec<(String, Vec<Tvar>)> = Vec::new();
+    for (i, x) in [0.0, 100.0, P - 30.0].into_iter().enumerate() {
+        for (j, y) in [0.0, 100.0, P - 20.0].into_iter().enumerate() {
+            zkousky.push((format!("obdélník {i} {j}"), vec![obdelnik(x, y, 30.0, 20.0)]));
+            let (a, b) = (x + 10.0, y + 10.0);
+            zkousky.push((format!("kosočtverec {i} {j}"), vec![mnohouhelnik(&[(a, y), (x + 30.0, b), (a, y + 20.0), (x, b)])]));
+            for r in [0.75, 2.0, 10.0] {
+                let na = |v: f64, k: usize| [r, v, P - r][k];
+                zkousky.push((format!("kruh {r} {i} {j}"), vec![kruh(na(150.0, i), na(150.0, j), r)]));
+            }
+        }
+    }
+    zkousky.push(("celá podložka".into(), vec![obdelnik(0.0, 0.0, P, P)]));
+    zkousky.push(("pruh".into(), vec![obdelnik(0.0, 50.0, P, 40.0)]));
+    zkousky.push(("sloupec".into(), vec![obdelnik(50.0, 0.0, 40.0, P)]));
+    zkousky.push(("kousek od okraje".into(), vec![obdelnik(0.2, 0.3, 30.0, 20.0)]));
+    zkousky.push(("napříč".into(), vec![usecka((0.0, 50.0), (P, 50.0)), usecka((50.0, P), (50.0, 0.0))]));
+    zkousky.push(("úhlopříčka".into(), vec![usecka((0.0, 0.0), (P, P))]));
+    zkousky.push(("úhlopříčka uvnitř".into(), vec![usecka((50.0, 50.0), (150.0, 150.0))]));
+    zkousky.push(("po okraji".into(), vec![usecka((0.0, 90.0), (0.0, 10.0)), usecka((90.0, P), (10.0, P))]));
+    zkousky.push(("dva rohy".into(), vec![obdelnik(0.0, 0.0, 30.0, 20.0), obdelnik(P - 30.0, P - 20.0, 30.0, 20.0)]));
+
+    for d in [0.25, 0.4, 0.8] {
+        let mut m = Material { posun: d, ..material() };
+        for pruchodu in [1, 2] {
+            m.rez.pruchodu = pruchodu;
+            for (jmeno, tvary) in &zkousky {
+                // Kroužek menší než posun ostří se do rohu podložky přesně vyříznout nedá.
+                if d > 0.75 && jmeno.starts_with("kruh 0.75") {
+                    continue;
+                }
+                let c: Vec<_> = tvary.iter().map(|t| (Operace::Rez, t.clone())).collect();
+                let u = &sestav(&c, &m).unwrap()[0];
+                let t = tahy(&u.prikazy);
+                assert!(t.iter().flatten().all(|b| (0.0..=P).contains(&b.x) && (0.0..=P).contains(&b.y)), "{jmeno}");
+                let stopy = &spicka(&t, d)[1..];
+                let obrysy: Vec<_> = tvary.iter().map(Tvar::obrys).collect();
+                let k = |p: Bod, cary: &[Vec<Bod>]| cary.iter().map(|c| od_cary(p, c)).fold(f64::INFINITY, f64::min);
+                let ven = stopy.iter().flatten().step_by(20).map(|&p| k(p, &obrysy)).fold(0.0, f64::max);
+                // Rohy a hustě i mezi nimi.
+                let zredene: Vec<Vec<Bod>> = stopy
+                    .iter()
+                    .map(|s| s.iter().step_by(20).chain(s.last()).copied().collect())
+                    .collect();
+                let chybi = obrysy
+                    .iter()
+                    .flat_map(|o| o.windows(2))
+                    .flat_map(|u| (0..=20).map(move |i| u[0].mezi(u[1], i as f64 / 20.0)))
+                    .map(|p| k(p, &zredene))
+                    .fold(0.0, f64::max);
+                println!("{jmeno}, posun {d}: tahů {}, ven {ven:.3}, chybí {chybi:.3}", t.len() - 1);
+                assert!(ven.max(chybi) < 0.04 + 0.1 * d, "{jmeno}, posun {d}: ven {ven}, chybí {chybi}");
+            }
+        }
+    }
+}
+
+#[test]
+fn zarez_neni_v_dilu() {
+    let o = obdelnik(0.0, 0.0, 60.0, 40.0);
+    let t = tahy(&sestav(&[(Operace::Rez, o.clone())], &material()).unwrap()[0].prikazy);
+    assert!(t[0].iter().all(|&b| !o.obsahuje(b) && od_cary(b, &o.obrys()) > 0.5), "{:?}", t[0]);
 }
 
 #[test]

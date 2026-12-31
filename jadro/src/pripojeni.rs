@@ -40,10 +40,11 @@ pub enum Pripojeni {
 }
 
 impl Pripojeni {
-    pub fn otevri(&self) -> Result<Box<dyn Stroj>, String> {
+    /// `dal` vrací `false`, když už o připojení nikdo nestojí.
+    pub fn otevri(&self, dal: &mut dyn FnMut() -> bool) -> Result<Box<dyn Stroj>, String> {
         Ok(match self {
             Pripojeni::Usb(port) => Box::new(usb::Plotr::otevri(port)?),
-            Pripojeni::Bluetooth(z) => Box::new(bluetooth::Plotr::otevri(z.adresa)?),
+            Pripojeni::Bluetooth(z) => Box::new(bluetooth::Plotr::otevri(z.adresa, dal)?),
         })
     }
 }
@@ -71,6 +72,14 @@ impl Pujceny {
 }
 
 impl Stroj for Pujceny {
+    fn zije(&mut self) -> bool {
+        let zije = self.stroj.as_mut().is_some_and(|s| s.zije());
+        if !zije {
+            self.stroj = None;
+        }
+        zije
+    }
+
     fn priprav(&mut self) -> Result<(), String> {
         self.s_plotrem(|s| s.priprav())
     }

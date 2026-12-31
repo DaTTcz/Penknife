@@ -15,7 +15,7 @@ use windows_sys::Win32::Networking::WinSock::{
     WSAENETUNREACH, WSAETIMEDOUT, WSAStartup, connect, socket,
 };
 
-use crate::bluetooth::{Adresa, KANAL, Zarizeni};
+use crate::bluetooth::{Adresa, KANAL, Nespojeno, Zarizeni};
 
 /// Po 1,28 s, dohromady asi 10 s.
 const DELKA_HLEDANI: u8 = 8;
@@ -79,16 +79,24 @@ fn zarizeni_z(i: &BLUETOOTH_DEVICE_INFO) -> Zarizeni {
     }
 }
 
-pub fn pripoj(adresa: Adresa) -> Result<TcpStream, String> {
-    spoj(adresa).map_err(|e| match e.raw_os_error().unwrap_or(0) {
+/// Čekání na spojení omezuje Windows samo a přerušit nejde.
+pub fn pripoj(adresa: Adresa, _dal: &mut dyn FnMut() -> bool) -> Result<TcpStream, Nespojeno> {
+    spoj(adresa).map_err(|e| Nespojeno {
+        znovu: e.raw_os_error() != Some(WSAEACCES),
+        popis: popis(e),
+    })
+}
+
+fn popis(e: io::Error) -> String {
+    match e.raw_os_error().unwrap_or(0) {
         WSAETIMEDOUT | WSAEHOSTDOWN | WSAEHOSTUNREACH => {
-            t!("Plotr přes Bluetooth neodpovídá. Je zapnutý a není k němu připojený telefon?").into()
+            t!("Plotr přes Bluetooth neodpovídá. Zkontroluj, že je zapnutý a není k němu připojený telefon. Když to nepomůže, vypni ho, zapni a zkus to znovu.").into()
         }
         WSAENETUNREACH => t!("Bluetooth je vypnutý, nebo ho počítač nemá.").into(),
-        WSAECONNREFUSED | WSAEADDRINUSE => t!("Plotr spojení odmítl. Není k němu připojený jiný program nebo telefon?").into(),
+        WSAECONNREFUSED | WSAEADDRINUSE => t!("Plotr spojení odmítl. Odpoj od něj jiný program nebo telefon. Když to nepomůže, vypni ho, zapni a zkus to znovu.").into(),
         WSAEACCES => t!("Plotr není spárovaný. Spáruj ho v Nastavení Windows, Bluetooth a zařízení.").into(),
         _ => t!("Spojení přes Bluetooth selhalo: {0}", e),
-    })
+    }
 }
 
 fn spoj(adresa: Adresa) -> io::Result<TcpStream> {

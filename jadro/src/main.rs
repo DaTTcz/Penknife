@@ -198,7 +198,7 @@ fn odesli(v: &Volby, davky: &[uloha::Davka]) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut plotr = pripojeni(v)?.otevri()?;
+    let mut plotr = pripojeni(v)?.otevri(&mut || true)?;
     let vysledek = rez(v, davky, plotr.as_mut());
     if plotr.drz_spojeni() {
         if let Err(e) = &vysledek {

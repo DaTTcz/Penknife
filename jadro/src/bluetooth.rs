@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use serde_json::Value;
 
 use crate::bt;
 use crate::pripojeni::Stroj;
+use crate::zaznam::pis;
 
 /// Sériový port plotru.
 pub(crate) const KANAL: u8 = 1;
@@ -20,6 +22,15 @@ const PLOCHA: &str = "JS12192,12192;";
 const KONEC_ULOHY: &str = "TB66;";
 /// Kolik příkazů je nejvýš v jedné zprávě.
 const PRIKAZU_VE_ZPRAVE: usize = 30;
+/// Jak dlouho má plotr na pozdrav po spojení, normálně odpoví hned.
+const POZDRAV: Duration = Duration::from_secs(5);
+/// Nečinné spojení plotr nebo Bluetooth v počítači po čase zavře a nové se pak
+/// nemusí navázat. Neškodný dotaz ho proto udržuje.
+const DOTAZ_PO: Duration = Duration::from_secs(5);
+/// Po úloze plotr ještě dojíždí, co má v paměti, tak ho nechat.
+const KLID_PO_ULOZE: Duration = Duration::from_secs(60);
+/// Jak dlouho čekat, než se zavře předchozí spojení. Na rozloučení má 2 s.
+const ZAVIRANI: Duration = Duration::from_secs(5);
 /// Kolikrát poslat zprávu, u které plotru nesedí kontrolní součet.
 const POKUSU: usize = 5;
 
@@ -119,11 +130,57 @@ fn ramec(zprava: &Zprava, cseq: u64) -> Vec<u8> {
     data
 }
 
+/// Plotr zvládne jen jedno spojení. Nové proto začne, až když se staré zavře
+/// a zrušené připojování opravdu skončí, jinak by se navzájem blokovaly.
+struct Misto;
+static OBSAZENO: AtomicBool = AtomicBool::new(false);
+/// Kam došlo číslování zpráv v posledním spojení.
+static CSEQ: AtomicU64 = AtomicU64::new(0);
+
+impl Misto {
+    fn zaber(dal: &mut dyn FnMut() -> bool) -> Result<Misto, String> {
+        let konec = Instant::now() + ZAVIRANI;
+        while OBSAZENO.swap(true, Ordering::AcqRel) {
+            if !dal() || Instant::now() > konec {
+                return Err(t!("Předchozí spojení s plotrem se ještě zavírá, zkus to za chvíli.").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(Misto)
+    }
+}
+
+impl Drop for Misto {
+    fn drop(&mut self) {
+        OBSAZENO.store(false, Ordering::Release);
+    }
+}
+
+/// Proč se soket nespojil.
+pub(crate) struct Nespojeno {
+    pub popis: String,
+    /// Plotr je v dosahu, jen ho ještě něco drží. Za chvíli to může vyjít.
+    pub znovu: bool,
+}
+
+impl From<String> for Nespojeno {
+    fn from(popis: String) -> Self {
+        Nespojeno { popis, znovu: false }
+    }
+}
+
 pub struct Plotr {
     linka: TcpStream,
     cseq: u64,
     prijato: Vec<u8>,
     spojeno: bool,
+    /// Uvolní se až po zavření linky, proto je pod ní.
+    misto: Option<Misto>,
+    /// Kdy se nejdřív smí poslat dotaz, který spojení udržuje.
+    dotaz_v: Instant,
+    /// Dotaz, na který plotr ještě neodpověděl. Další se neposílá.
+    ceka: Option<u64>,
+    pub dotaz_po: Duration,
     pub cekani_na_odpoved: Duration,
     /// Plotr s plnou pamětí potvrdí data, až když kus dořeže.
     pub cekani_na_potvrzeni: Duration,
@@ -132,12 +189,45 @@ pub struct Plotr {
 }
 
 impl Plotr {
-    pub fn otevri(adresa: Adresa) -> Result<Plotr, String> {
+    /// Spojí se a pozdraví. Když plotr spojení odmítne nebo mlčí, zkusí to
+    /// ještě jednou. Celé to trvá nejvýš půl minuty, `dal` to zruší hned.
+    pub fn otevri(adresa: Adresa, dal: &mut dyn FnMut() -> bool) -> Result<Plotr, String> {
+        let misto = Misto::zaber(dal)?;
+        let mut p = match Plotr::zkus(adresa, false, dal) {
+            Err(n) if n.znovu && pauza(dal) => {
+                pis("BT: druhý pokus");
+                Plotr::zkus(adresa, true, dal).map_err(|n| n.popis)?
+            }
+            v => v.map_err(|n| n.popis)?,
+        };
+        p.misto = Some(misto);
+        Ok(p)
+    }
+
+    /// Spojení přerušené bez rozloučení si plotr nejspíš drží dál a na nový
+    /// pozdrav pak mlčí. `podruhe` proto to staré nejdřív ukončí.
+    fn zkus(adresa: Adresa, podruhe: bool, dal: &mut dyn FnMut() -> bool) -> Result<Plotr, Nespojeno> {
         let linka = match nahrada() {
             Some(n) => TcpStream::connect(n).map_err(|e| e.to_string())?,
-            None => bt::pripoj(adresa)?,
+            None => bt::pripoj(adresa, dal)?,
         };
-        Plotr::z_linky(linka)
+        let mut p = Plotr::z_linky(linka)?;
+        // Zrušení nemá na co čekat, plotr zatím nic nedělá.
+        let po_zastaveni = std::mem::take(&mut p.cekani_po_zastaveni);
+        if podruhe {
+            p.cseq = CSEQ.load(Ordering::Relaxed);
+            let v = p.zprava(&Zprava::Bye, Duration::from_secs(1), dal);
+            pis(&format!("BT: ukončení starého spojení: {}", if v.is_ok() { "potvrzené" } else { "bez odpovědi" }));
+        }
+        p.zprava(&Zprava::Handshake, POZDRAV, dal).map_err(|e| {
+            pis(&format!("BT: pozdrav bez odpovědi: {e}"));
+            let popis = t!("Plotr spojení přijal, ale neodpovídá. Vypni ho, zapni a zkus to znovu.").into();
+            Nespojeno { popis, znovu: true }
+        })?;
+        pis("BT: připojeno");
+        p.cekani_po_zastaveni = po_zastaveni;
+        p.spojeno = true;
+        Ok(p)
     }
 
     /// `TcpStream` je tu jen obal na soket, plotr žádnou síť nemá.
@@ -148,6 +238,10 @@ impl Plotr {
             cseq: 0,
             prijato: Vec::new(),
             spojeno: false,
+            misto: None,
+            dotaz_v: Instant::now() + DOTAZ_PO,
+            ceka: None,
+            dotaz_po: DOTAZ_PO,
             cekani_na_odpoved: Duration::from_secs(8),
             cekani_na_potvrzeni: Duration::from_secs(180),
             cekani_po_zastaveni: Duration::from_secs(60),
@@ -158,9 +252,11 @@ impl Plotr {
     /// nikdy při mlčení, jinak by plotr mohl řezat totéž dvakrát.
     /// Když `dal` vrátí `false`, čekání se jen zkrátí.
     fn zprava(&mut self, z: &Zprava, doba: Duration, dal: &mut dyn FnMut() -> bool) -> Result<Value, String> {
+        self.dotaz_v = Instant::now() + self.dotaz_po;
         for _ in 0..POKUSU {
             let cseq = self.cseq;
             self.cseq += 1;
+            CSEQ.store(self.cseq, Ordering::Relaxed);
             let mut konec = Instant::now() + doba;
             let mut zastaveno = false;
             let mut cekej = |po_zastaveni: Duration| {
@@ -230,6 +326,45 @@ impl Plotr {
     fn prikaz(&mut self, data: &str) -> Result<(), String> {
         self.zprava(&Zprava::PltCommand { data }, self.cekani_na_odpoved, &mut || true).map(|_| ())
     }
+
+    fn posli_vse(&mut self, prikazy: &[String], postup: &mut dyn FnMut(usize, usize) -> bool) -> Result<(), String> {
+        let bloky = bloky(prikazy);
+        let celkem = bloky.iter().map(String::len).sum();
+        let mut odeslano = 0;
+        let prvni = |co: &str| prikazy.iter().find(|p| p.starts_with(co)).cloned().unwrap_or_default();
+        self.prikaz(&format!("{};{};", prvni("SP"), prvni("FS")))?;
+        self.prikaz(PLOCHA)?;
+        let total = bloky.len();
+        let od = Instant::now();
+        let mut nejdele = Duration::ZERO;
+        pis(&format!("BT: úloha začíná, částí {total}"));
+        for (index, data) in bloky.iter().enumerate() {
+            if !postup(odeslano, celkem) {
+                // Bez toho by nůž zůstal zapíchnutý v papíru.
+                self.zprava(&Zprava::PltFile { index, total, data: ZVEDNI }, self.cekani_po_zastaveni, &mut || true)
+                    .and_then(|_| self.prikaz(KONEC_ULOHY))
+                    .map_err(|e| t!("Přerušeno, ale plotr nepotvrdil zvednutí nože. Vypni ho. ({0})", e))?;
+                return Err(crate::usb::preruseno().into());
+            }
+            let cast = Instant::now();
+            let v = self.zprava(&Zprava::PltFile { index, total, data }, self.cekani_na_potvrzeni, &mut || {
+                postup(odeslano, celkem)
+            });
+            let minule = nejdele;
+            nejdele = nejdele.max(cast.elapsed());
+            if let Err(e) = v {
+                let (ted, vse) = (cast.elapsed().as_millis(), od.elapsed().as_secs());
+                pis(&format!("BT: část {} z {total} selhala po {ted} ms, úloha běžela {vse} s, dřív nejdelší potvrzení {} ms: {e}", index + 1, minule.as_millis()));
+                let _ = self.prikaz(KONEC_ULOHY);
+                return Err(t!("{0} Úloha se nedokončila. Jestli plotr stojí s nožem v papíru, vypni ho.", e));
+            }
+            odeslano += data.len();
+        }
+        self.prikaz(KONEC_ULOHY).map_err(|e| t!("Data jsou odeslaná, ale konec úlohy se nepotvrdil. {0}", e))?;
+        pis(&format!("BT: úloha hotová za {} s, nejdelší potvrzení {} ms", od.elapsed().as_secs(), nejdele.as_millis()));
+        postup(odeslano, celkem);
+        Ok(())
+    }
 }
 
 impl Stroj for Plotr {
@@ -244,13 +379,35 @@ impl Stroj for Plotr {
     fn zije(&mut self) -> bool {
         let mut kus = [0; 256];
         match self.linka.read(&mut kus) {
-            Ok(0) => false,
-            Ok(n) => {
-                self.prijato.extend_from_slice(&kus[..n]);
-                true
+            Ok(0) => {
+                pis("BT: spojení zavřel plotr");
+                return false;
             }
-            Err(e) => pockat(&e),
+            Ok(n) => self.prijato.extend_from_slice(&kus[..n]),
+            Err(e) if pockat(&e) => {}
+            Err(e) => {
+                pis(&format!("BT: spojení spadlo: {e}"));
+                return false;
+            }
         }
+        while let Some(o) = self.radek() {
+            if self.ceka.is_some_and(|c| o["cseq"] == c) {
+                self.ceka = None;
+            }
+        }
+        // Mlčení samo nic neznamená, plotr může dojíždět úlohu.
+        if self.spojeno && self.ceka.is_none() && Instant::now() >= self.dotaz_v {
+            self.ceka = Some(self.cseq);
+            self.dotaz_v = Instant::now() + self.dotaz_po;
+            let data = ramec(&Zprava::Query { action: "queryMaterial" }, self.cseq);
+            self.cseq += 1;
+            // Půlka zprávy by plotr zmátla, takový soket už je stejně ucpaný.
+            if !matches!(self.linka.write(&data), Ok(n) if n == data.len()) {
+                pis("BT: dotaz nešel odeslat");
+                return false;
+            }
+        }
+        true
     }
 
     /// Naváže spojení a zeptá se na stav. Podložkou ani vozíkem nehýbe.
@@ -263,33 +420,9 @@ impl Stroj for Plotr {
     }
 
     fn posli(&mut self, prikazy: &[String], postup: &mut dyn FnMut(usize, usize) -> bool) -> Result<(), String> {
-        let bloky = bloky(prikazy);
-        let celkem = bloky.iter().map(String::len).sum();
-        let mut odeslano = 0;
-        let prvni = |co: &str| prikazy.iter().find(|p| p.starts_with(co)).cloned().unwrap_or_default();
-        self.prikaz(&format!("{};{};", prvni("SP"), prvni("FS")))?;
-        self.prikaz(PLOCHA)?;
-        let total = bloky.len();
-        for (index, data) in bloky.iter().enumerate() {
-            if !postup(odeslano, celkem) {
-                // Bez toho by nůž zůstal zapíchnutý v papíru.
-                self.zprava(&Zprava::PltFile { index, total, data: ZVEDNI }, self.cekani_po_zastaveni, &mut || true)
-                    .and_then(|_| self.prikaz(KONEC_ULOHY))
-                    .map_err(|e| t!("Přerušeno, ale plotr nepotvrdil zvednutí nože. Vypni ho. ({0})", e))?;
-                return Err(crate::usb::preruseno().into());
-            }
-            let v = self.zprava(&Zprava::PltFile { index, total, data }, self.cekani_na_potvrzeni, &mut || {
-                postup(odeslano, celkem)
-            });
-            if let Err(e) = v {
-                let _ = self.prikaz(KONEC_ULOHY);
-                return Err(t!("{0} Úloha se nedokončila. Jestli plotr stojí s nožem v papíru, vypni ho.", e));
-            }
-            odeslano += data.len();
-        }
-        self.prikaz(KONEC_ULOHY).map_err(|e| t!("Data jsou odeslaná, ale konec úlohy se nepotvrdil. {0}", e))?;
-        postup(odeslano, celkem);
-        Ok(())
+        let v = self.posli_vse(prikazy, postup);
+        self.dotaz_v = Instant::now() + KLID_PO_ULOZE;
+        v
     }
 
     /// Jestli po odpojení plotr dořeže, co má v paměti, není ověřené.
@@ -301,9 +434,18 @@ impl Stroj for Plotr {
 impl Drop for Plotr {
     fn drop(&mut self) {
         if self.spojeno {
-            let _ = self.zprava(&Zprava::Bye, Duration::from_secs(2), &mut || true);
+            let v = self.zprava(&Zprava::Bye, Duration::from_secs(2), &mut || true);
+            pis(&format!("BT: odpojeno, rozloučení {}", if v.is_ok() { "potvrzené" } else { "bez odpovědi" }));
         }
     }
+}
+
+/// Vteřina, než se plotr vzpamatuje. `false` znamená zrušeno.
+fn pauza(dal: &mut dyn FnMut() -> bool) -> bool {
+    (0..20).all(|_| {
+        std::thread::sleep(Duration::from_millis(50));
+        dal()
+    })
 }
 
 fn pockat(e: &std::io::Error) -> bool {

@@ -17,6 +17,7 @@ pub struct Nastaveni {
     pub bluetooth: bool,
     /// Poslední plotr s Bluetooth.
     pub plotr: Option<Zarizeni>,
+    pub kdeconnect: crate::kdeconnect::Volba,
     pub vzhled: Vzhled,
     /// Kód jazyka, `None` = podle systému.
     pub jazyk: Option<String>,
@@ -34,6 +35,7 @@ impl Default for Nastaveni {
         Nastaveni {
             bluetooth: false,
             plotr: None,
+            kdeconnect: Default::default(),
             vzhled: Vzhled::System,
             jazyk: None,
             mrizka: 10.0,

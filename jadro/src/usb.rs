@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crate::pripojeni::Stroj;
 use crate::spojeni::Spojeni;
-pub use crate::spojeni::najdi;
+pub use crate::spojeni::{najdi, povol};
 
 /// Prázdný port znamená, že si program plotr najde sám.
 pub const PORT: &str = "";
@@ -21,10 +21,8 @@ pub struct Nalezeny {
 /// Proč se k plotru na USB nejde připojit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Potiz {
-    /// Uživatel není ve skupině, která k plotru smí. `None` = smí jen správce.
-    Prava { skupina: Option<String> },
-    /// Ve skupině už je, ale platí to až od nového přihlášení.
-    Prihlaseni,
+    /// Systém k plotru pustí jen správce, spraví to [`povol`].
+    Prava,
     /// Plotr je vidět, ale systém k němu nedal port.
     BezPortu,
 }
@@ -32,27 +30,16 @@ pub enum Potiz {
 impl Potiz {
     pub fn popis(&self) -> &'static str {
         match self {
-            Potiz::Prava { skupina: Some(_) } => {
-                t!("Systém tě k plotru na USB zatím nepustí. Spusť v terminálu tenhle příkaz, pak se odhlas a znovu přihlas:")
-            }
-            Potiz::Prava { skupina: None } => t!("Systém k plotru na USB pustí jen správce."),
-            Potiz::Prihlaseni => t!("Práva k plotru už máš, začnou platit, až se odhlásíš a znovu přihlásíš."),
+            Potiz::Prava => t!("Systém tě k plotru na USB zatím nepustí."),
             Potiz::BezPortu => t!("Plotr na USB je, ale drží ho jiný program. Nemá ho připojený virtuálka?"),
-        }
-    }
-
-    pub fn prikaz(&self) -> Option<String> {
-        match self {
-            Potiz::Prava { skupina: Some(s) } => Some(format!("sudo usermod -aG {s} $USER")),
-            _ => None,
         }
     }
 }
 
 impl std::fmt::Display for Potiz {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{}", self.popis())?;
-        self.prikaz().map_or(Ok(()), |p| write!(f, " {p}"))
+        f.write_str(self.popis())?;
+        if *self == Potiz::Prava { write!(f, " {}", t!("Povolíš to v nabídce Plotr.")) } else { Ok(()) }
     }
 }
 

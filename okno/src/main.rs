@@ -6,6 +6,7 @@ extern crate jadro;
 
 mod aktualizace;
 mod ikony;
+mod kdeconnect;
 mod knihovna;
 mod moje_tvary;
 mod nastaveni;
@@ -54,6 +55,10 @@ fn main() -> eframe::Result {
     vzhled::nastav_jazyk(&nastaveni);
     #[cfg(target_os = "linux")]
     vzhled::system::sleduj();
+    if let Some(d) = dirs::config_dir().map(|d| d.join("penknife")) {
+        let _ = std::fs::create_dir_all(&d);
+        jadro::zaznam::zapni(d.join("spojeni.log"));
+    }
     uvod::ukaz(ikona.clone(), &nastaveni);
     let mut okno = egui::ViewportBuilder::default()
         .with_app_id("penknife")
@@ -115,6 +120,7 @@ struct Okno {
     kopie: (usize, usize, f64),
     soubory: soubory::Soubory,
     odeslani: Option<odeslani::Dialog>,
+    kdeconnect: kdeconnect::KdeConnect,
     plotr: plotr::Plotr,
     knihovna: Option<knihovna::Dialog>,
     moje_tvary: Vec<moje_tvary::MujTvar>,
@@ -162,6 +168,7 @@ impl Okno {
             kopie: (2, 1, 5.0),
             odeslani: None,
             plotr: Default::default(),
+            kdeconnect: Default::default(),
             knihovna: None,
             moje_tvary: vec![],
             dialog_tvaru: None,
@@ -409,6 +416,7 @@ impl eframe::App for Okno {
         }
         self.zpracuj_soubory();
         self.hlidej_plotr();
+        self.hlidej_kdeconnect();
         self.zkratky(ui);
 
         egui::Panel::top("nabidka").show(ui, |ui| self.panel_nabidky(ui));

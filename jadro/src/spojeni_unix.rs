@@ -4,8 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use crate::usb::{Nalezeny, Potiz};
@@ -113,27 +114,50 @@ fn najdi_v(zarizeni: &Path, porty: &Path) -> Vec<Nalezeny> {
 }
 
 fn potiz(port: &Path) -> Option<Potiz> {
-    let Ok(m) = port.metadata() else { return Some(Potiz::BezPortu) };
+    if !port.exists() {
+        return Some(Potiz::BezPortu);
+    }
     let c = std::ffi::CString::new(port.as_os_str().as_bytes()).ok()?;
     // SAFETY: `c` je platný řetězec ukončený nulou.
-    if unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) } == 0 {
-        return None;
-    }
-    let skupiny = std::fs::read_to_string("/etc/group").unwrap_or_default();
-    let ja = std::env::var("USER").unwrap_or_default();
-    // Do skupiny správce nikoho neposílat.
-    let pusti = m.mode() & 0o060 == 0o060 && m.gid() != 0;
-    Some(potiz_skupiny(pusti.then_some(m.gid()), &skupiny, &ja))
+    let smi = unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::W_OK) } == 0;
+    (!smi).then_some(Potiz::Prava)
 }
 
-fn potiz_skupiny(gid: Option<u32>, skupiny: &str, ja: &str) -> Potiz {
-    let radek = skupiny.lines().map(|r| r.split(':').collect::<Vec<_>>()).find(|r| {
-        gid.is_some() && r.get(2).and_then(|g| g.parse().ok()) == gid
-    });
-    match radek {
-        Some(r) if r.get(3).is_some_and(|c| c.split(',').any(|j| !ja.is_empty() && j == ja)) => Potiz::Prihlaseni,
-        r => Potiz::Prava { skupina: r.map(|r| r[0].to_string()) },
+/// Totéž pravidlo, které instalují balíčky deb a rpm.
+const PRAVIDLO: &str = include_str!("../../baleni/linux/70-penknife.rules");
+/// Běží pod správcem, pravidlo dostane jako první parametr. Platí hned, bez odhlášení.
+const POVOLENI: &str = r#"set -e
+umask 022
+mkdir -p /etc/udev/rules.d
+printf '%s' "$1" > /etc/udev/rules.d/70-penknife.rules
+udevadm control --reload
+udevadm trigger --action=change --subsystem-match=usbmisc
+udevadm settle --timeout=3 || true"#;
+
+/// Trvale pustí přihlášeného uživatele k plotru na USB. Na heslo správce se
+/// zeptá systém svým oknem, takže volání čeká na uživatele.
+pub fn povol() -> Result<(), String> {
+    let v = match Command::new("pkexec").args(["/bin/sh", "-c", POVOLENI, "penknife", PRAVIDLO]).output() {
+        Ok(v) => v,
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            return Err(t!("Tady to program sám povolit neumí. Nainstaluj ho z balíčku deb nebo rpm, ten práva nastaví.").into());
+        }
+        Err(e) => return Err(t!("Přístup se nepovedlo povolit: {0}", e)),
+    };
+    match v.status.code() {
+        Some(0) => {}
+        // Zavřené okno s heslem.
+        Some(126) => return Err(t!("Bez hesla správce se nic nezměnilo.").into()),
+        Some(127) => return Err(t!("Systém povolení odmítl, nic se nezměnilo.").into()),
+        _ => return Err(t!("Přístup se nepovedlo povolit: {0}", String::from_utf8_lossy(&v.stderr).trim())),
     }
+    for _ in 0..20 {
+        if najdi().iter().all(|n| n.potiz != Some(Potiz::Prava)) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(t!("Přístup je povolený. Ještě odpoj a znovu zapoj USB kabel plotru.").into())
 }
 
 #[cfg(test)]
@@ -164,15 +188,5 @@ mod tests {
         assert_eq!(n.len(), 2);
         assert_eq!(n[0], Nalezeny { port: String::new(), potiz: Some(Potiz::BezPortu) });
         assert_eq!(n[1], Nalezeny { port: dev.join("lp1").display().to_string(), potiz: None });
-    }
-
-    #[test]
-    fn rada_k_pravum() {
-        let s = "root:x:0:\nlp:x:7:jana,petr\nlpadmin:x:120:eva\n";
-        let lp = Potiz::Prava { skupina: Some("lp".into()) };
-        assert_eq!(potiz_skupiny(Some(7), s, "eva"), lp);
-        assert_eq!(lp.prikaz().unwrap(), "sudo usermod -aG lp $USER");
-        assert_eq!(potiz_skupiny(Some(7), s, "petr"), Potiz::Prihlaseni);
-        assert_eq!(potiz_skupiny(None, s, "petr"), Potiz::Prava { skupina: None });
     }
 }
