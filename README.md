@@ -26,7 +26,7 @@ A program for the VEVOR Smart3 cutting plotter, a replacement for ExactCut. Prep
 | blue | score | left, scoring tip |
 | green | pen | left, pencil or pen |
 
-Colours can also be assigned differently in the program. The specification is in [ZADANI.md](ZADANI.md) and the plotter communication in [PROTOCOL.md](PROTOCOL.md), both in Czech.
+Colours can also be assigned differently in the program.
 
 The window with the mat, SVG and image import, shapes, text, materials, path preview and sending to the plotter over USB or Bluetooth are done. On Linux both connections have been tried on the plotter, on Windows only on a simulated one so far.
 
@@ -142,10 +142,6 @@ Czech texts are directly in the code in the `t!("…")` macro, English is in `ja
 
 A text missing in the new language is shown in English. `cargo test` checks that English is complete and that no number in braces is missing.
 
-## Releasing a new version
-
-A release is started by pushing a tag such as `v0.2.0` to GitHub. The version in `Cargo.toml` does not need changing, the workflow takes it from the tag. It builds the program for Windows and Linux, tries the packages on six distributions and only then creates the release. The same can be started by hand without a release: Actions → Build → Run workflow.
-
 ## Acknowledgements
 
 The description of the Bluetooth communication is based on the [Knutcut](https://github.com/knutwurst/knutcut) project. No code was taken from it.
@@ -168,7 +164,7 @@ Program pro řezací plotr VEVOR Smart3, náhrada ExactCutu. Kresbu připravíš
 | modrá | rýha | levý, rýhovací hrot |
 | zelená | tužka | levý, tužka nebo pero |
 
-Barvy jde v programu přiřadit i jinak. Co program má umět, je v [ZADANI.md](ZADANI.md), komunikace s plotrem v [PROTOCOL.md](PROTOCOL.md).
+Barvy jde v programu přiřadit i jinak.
 
 Hotové je okno s podložkou, import SVG a obrázků, tvary, text, materiály, náhled dráhy a odeslání do plotru přes USB nebo Bluetooth. V Linuxu je obojí vyzkoušené na plotru, ve Windows zatím jen na napodobenině.
 
@@ -281,10 +277,6 @@ Na papír 100 × 100 mm orýhuje a vyřízne dvě kartičky, levou rychlostí 20
 2. Přidej řádek s jazykem do `JAZYKY` v `jadro/src/jazyk.rs`.
 
 Text, který v novém jazyku chybí, se ukáže anglicky. `cargo test` hlídá, že angličtina je úplná a že nikde nechybí číslo v závorkách.
-
-## Vydání nové verze
-
-Vydání spouští tag ve tvaru `v0.2.0` pushnutý na GitHub. Verzi v `Cargo.toml` měnit nemusíš, workflow si ji vezme z tagu. Sestaví program pro Windows i Linux, vyzkouší balíčky na šesti distribucích a teprve pak vytvoří vydání. Bez vydání jde totéž spustit ručně: Actions → Build → Run workflow.
 
 ## Poděkování
 
