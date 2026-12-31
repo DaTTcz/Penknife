@@ -1,0 +1,3 @@
+# Přihlášený uživatel smí k plotru VEVOR Smart3 přes USB i bez skupiny lp.
+# Číslo souboru musí být menší než 73, tam systém značku uaccess zpracuje.
+SUBSYSTEM=="usbmisc", KERNEL=="lp*", ATTRS{idVendor}=="045b", ATTRS{idProduct}=="5310", TAG+="uaccess"

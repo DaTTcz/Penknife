@@ -1,0 +1,52 @@
+# Popis balíčků .deb a .rpm pro nfpm (https://nfpm.goreleaser.com).
+# VERSION dosazuje .github/workflows/build.yml. Program leží v /usr/bin, podle
+# toho pozná, že se nemá přepisovat sám (okno/src/aktualizace.rs).
+name: penknife
+arch: amd64
+platform: linux
+version: ${VERSION}
+section: graphics
+priority: optional
+maintainer: David Trubka (DaTT.cz)
+vendor: DaTT.cz
+homepage: https://github.com/DaTTcz/Penknife
+license: PolyForm-Noncommercial-1.0.0
+description: |
+  Program pro řezací plotr VEVOR Smart3.
+  Rozmístí kresby SVG na podložku a pošle je do plotru jako řez, rýhu nebo tužku.
+
+scripts:
+  postinstall: ./baleni/linux/udev.sh
+  postremove: ./baleni/linux/udev.sh
+
+contents:
+  - src: ./dist/penknife
+    dst: /usr/bin/penknife
+    file_info:
+      mode: 0755
+  - src: ./baleni/linux/penknife.desktop
+    dst: /usr/share/applications/penknife.desktop
+  - src: ./ikony/penknife-256.png
+    dst: /usr/share/icons/hicolor/256x256/apps/penknife.png
+  - src: ./ikony/penknife-48.png
+    dst: /usr/share/icons/hicolor/48x48/apps/penknife.png
+  - src: ./ikony/penknife.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/penknife.svg
+  - src: ./baleni/linux/70-penknife.rules
+    dst: /usr/lib/udev/rules.d/70-penknife.rules
+  - src: ./LICENSE
+    dst: /usr/share/doc/penknife/LICENSE
+
+overrides:
+  deb:
+    depends:
+      - libc6 (>= 2.35)
+      - libgcc-s1
+      - libxkbcommon0
+    recommends:
+      - libegl1
+      - libxkbcommon-x11-0
+      - xdg-desktop-portal
+  rpm:
+    recommends:
+      - xdg-desktop-portal

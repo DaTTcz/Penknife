@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Penknife
+GenericName=Cutting plotter
+GenericName[cs]=Řezací plotr
+Comment=Arrange SVG drawings on the mat and cut them on a VEVOR Smart3 plotter
+Comment[cs]=Rozmísti kresby SVG na podložku a vyřízni je na plotru VEVOR Smart3
+Exec=penknife %F
+Icon=penknife
+Categories=Graphics;VectorGraphics;
+MimeType=image/svg+xml;
+Terminal=false
+StartupNotify=true
+StartupWMClass=penknife

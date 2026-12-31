@@ -1,0 +1,235 @@
+name: Build
+
+# Podle vzoru eR Commanderu:
+#
+# - push do main a pull request: testy na Linuxu a Windows, nic se nevydává
+# - ruční spuštění (Actions → Build → Run workflow): navíc balíčky a jejich
+#   vyzkoušení na distribucích, pořád bez vydání
+# - tag vX.Y.Z: totéž a nakonec GitHub Release, když všechno projde
+#
+# Verze se bere z tagu a přepíše se jen v CI, v Cargo.toml se měnit nemusí.
+#
+# Soubory ve vydání. Názvy zip, tar.gz a AppImage hledá samo-aktualizace
+# (okno/src/aktualizace.rs), takže se musí měnit na obou místech.
+#   penknife-x86_64-pc-windows-msvc.exe   program bez instalace, tentýž je i v zipu
+#   penknife-x86_64-pc-windows-msvc.zip
+#   penknife-x86_64-unknown-linux-gnu.tar.gz
+#   penknife-x86_64.AppImage
+#   penknife_<verze>_amd64.deb
+#   penknife-<verze>.x86_64.rpm
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Knihovny pro okno
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev
+      - run: cargo test --locked --workspace
+
+  version:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          fi
+          if ! echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::Verze '$VERSION' nemá tvar X.Y.Z (tag má být např. v0.2.0)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verze
+        shell: bash
+        run: |
+          sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
+          sed -i '/^name = "\(jadro\|okno\)"/{n;s/^version = ".*"/version = "'"$VERSION"'"/}' Cargo.lock
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p okno --target x86_64-pc-windows-msvc
+        env:
+          # Bez toho by program na čistých Windows chtěl VCRUNTIME140.dll.
+          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Zabalit
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/x86_64-pc-windows-msvc/release/penknife.exe LICENSE dist/
+          cd dist
+          OUT=$(./penknife.exe --version | tr -d '\r')
+          # Program s okny nemusí konzoli nic vypsat, chyba je jen špatná verze.
+          [ -z "$OUT" ] || [ "$OUT" = "Penknife $VERSION" ] || { echo "::error::Program hlásí '$OUT', čekám verzi $VERSION"; exit 1; }
+          if grep -qai vcruntime140 penknife.exe; then echo "::warning::Program chce VCRUNTIME140.dll"; fi
+          7z a penknife-x86_64-pc-windows-msvc.zip penknife.exe LICENSE
+          mv penknife.exe penknife-x86_64-pc-windows-msvc.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            dist/*.zip
+            dist/*.exe
+          if-no-files-found: error
+
+  # Ve starém Ubuntu kvůli glibc 2.35, aby program běžel i na starších distribucích.
+  build-linux:
+    needs: version
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:22.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - name: Systémové balíčky
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl wget git file build-essential pkg-config \
+            libwayland-dev libxkbcommon-dev
+      - uses: actions/checkout@v7
+      - name: Verze
+        run: |
+          sed -i '0,/^version = ".*"/s//version = "'"$VERSION"'"/' Cargo.toml
+          sed -i '/^name = "\(jadro\|okno\)"/{n;s/^version = ".*"/version = "'"$VERSION"'"/}' Cargo.lock
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p okno --target x86_64-unknown-linux-gnu
+      - name: Kontrola programu
+        run: |
+          mkdir dist
+          cp target/x86_64-unknown-linux-gnu/release/penknife LICENSE dist/
+          ldd dist/penknife
+          OUT=$(dist/penknife --version)
+          [ "$OUT" = "Penknife $VERSION" ] || { echo "::error::Program hlásí '$OUT', čekám verzi $VERSION"; exit 1; }
+      - name: tar.gz
+        run: tar -czf penknife-x86_64-unknown-linux-gnu.tar.gz -C dist penknife LICENSE
+      - name: AppImage
+        run: |
+          mkdir -p AppDir/usr/bin
+          cp dist/penknife AppDir/usr/bin/
+          cp baleni/linux/penknife.desktop AppDir/
+          cp ikony/penknife-256.png AppDir/penknife.png
+          ln -s usr/bin/penknife AppDir/AppRun
+          wget -q https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -O appimagetool
+          chmod +x appimagetool
+          ./appimagetool --appimage-extract > /dev/null
+          ARCH=x86_64 ./squashfs-root/AppRun AppDir penknife-x86_64.AppImage
+      - name: .deb a .rpm
+        run: |
+          wget -q https://github.com/goreleaser/nfpm/releases/download/v2.43.0/nfpm_2.43.0_Linux_x86_64.tar.gz -O nfpm.tar.gz
+          tar -xzf nfpm.tar.gz nfpm
+          ./nfpm package -f baleni/linux/nfpm.yaml -p deb -t "penknife_${VERSION}_amd64.deb"
+          ./nfpm package -f baleni/linux/nfpm.yaml -p rpm -t "penknife-${VERSION}.x86_64.rpm"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            penknife-x86_64-unknown-linux-gnu.tar.gz
+            penknife-x86_64.AppImage
+            penknife_*.deb
+            penknife-*.rpm
+          if-no-files-found: error
+
+  # Okno se v CI otevřít nedá, --version ale ověří, že se balíček nainstaluje
+  # a program na dané distribuci načte.
+  test-linux:
+    needs: [version, build-linux]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:trixie", "fedora:latest", "opensuse/tumbleweed", "archlinux:latest"]
+    container:
+      image: ${{ matrix.image }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      # openSUSE nemá v základu tar a gzip, které potřebuje stažení i zkouška.
+      - name: Nástroje
+        run: if command -v zypper > /dev/null; then zypper --non-interactive install tar gzip; fi
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+          path: pkg
+      - name: Instalace a spuštění
+        shell: bash
+        run: |
+          set -eu
+          zkus() {
+            OUT=$("$@")
+            echo "$1: $OUT"
+            [ "$OUT" = "Penknife $VERSION" ] || { echo "::error::$1 hlásí '$OUT', čekám verzi $VERSION"; exit 1; }
+          }
+          if command -v apt-get > /dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends ./pkg/*.deb
+          elif command -v zypper > /dev/null; then
+            zypper --non-interactive install --allow-unsigned-rpm --no-recommends ./pkg/*.rpm
+          elif command -v dnf > /dev/null; then
+            dnf install -y --setopt=install_weak_deps=False ./pkg/*.rpm
+          fi
+          if command -v penknife > /dev/null; then
+            zkus penknife --version
+            test -f /usr/share/applications/penknife.desktop
+            test -f /usr/lib/udev/rules.d/70-penknife.rules
+          fi
+          mkdir tar
+          tar -xzf pkg/*.tar.gz -C tar
+          zkus ./tar/penknife --version
+          chmod +x pkg/*.AppImage
+          zkus ./pkg/penknife-x86_64.AppImage --appimage-extract-and-run --version
+
+  release:
+    needs: [check, build-windows, build-linux, test-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: vydani
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: vydani/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

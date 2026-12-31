@@ -1,0 +1,4 @@
+# Stejné konce řádků i při sestavení na Windows.
+* text=auto eol=lf
+*.ico binary
+*.png binary

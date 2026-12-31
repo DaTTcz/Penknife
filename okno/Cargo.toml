@@ -1,0 +1,41 @@
+[package]
+name = "okno"
+version.workspace = true
+edition = "2024"
+description = "Okno programu pro řezací plotr VEVOR Smart3"
+license = "PolyForm-Noncommercial-1.0.0"
+authors = ["David Trubka"]
+rust-version = "1.95"
+publish = false
+
+# Jméno programu: tady, v jadro/Cargo.toml a v konstantě NAZEV v main.rs.
+[[bin]]
+name = "penknife"
+path = "src/main.rs"
+
+[dependencies]
+jadro = { path = "../jadro" }
+dirs = "6"
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"] }
+# Jen kvůli zapnutí schránky a otevírání odkazů, eframe je samo nezapne.
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links"] }
+rfd = "0.17"
+self-replace = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sys-locale = "0.3"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+
+[target.'cfg(unix)'.dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+winresource = "0.1"

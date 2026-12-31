@@ -1,0 +1,40 @@
+[package]
+name = "jadro"
+version.workspace = true
+edition = "2024"
+description = "Jádro programu pro řezací plotr VEVOR Smart3: SVG, dráha nože, HPGL, odeslání"
+license = "PolyForm-Noncommercial-1.0.0"
+authors = ["David Trubka"]
+rust-version = "1.89.0"
+publish = false
+
+# Jméno programu je jen tady, zbytek kódu si ho bere odsud.
+[[bin]]
+name = "penknife-cli"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+clap = { version = "4", features = ["derive"] }
+i_overlay = "9.5.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+usvg = "0.51"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+zbus = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Devices_Bluetooth",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }

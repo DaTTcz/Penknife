@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["jadro", "okno"]
+default-members = ["okno"]
+
+# Verze programu. Při vydání ji workflow přepíše podle tagu vX.Y.Z.
+[workspace.package]
+version = "0.1.0"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# Skládání na podložku by bez optimalizace trvalo dvacetkrát déle.
+[profile.dev.package.jadro]
+opt-level = 3

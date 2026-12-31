@@ -1,0 +1,5 @@
+target/
+_nogithub/
+*.pdb
+.DS_Store
+*.tmp
